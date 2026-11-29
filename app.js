@@ -1,6 +1,6 @@
 import { KomaStorage } from './koma-storage.js?v=1.0.2';
 
-const APP_VERSION = 'ver.1.0.0';
+const APP_VERSION = 'ver.1.0.2';
 const RANDOM_MIN_SEC = 10;
 const RANDOM_MAX_SEC = 40;
 const DIFF_W = 48;
@@ -125,26 +125,46 @@ function getFrameKey(f, idx) {
   return f.id != null ? `id:${f.id}` : `idx:${idx}:${f.elapsedMs}`;
 }
 
+function getIntervalConfig() {
+  const mode = $('intervalModeSelect').value === 'fixed' ? 'fixed' : 'random';
+  const clampSec = (el, fallback) => {
+    const n = Math.floor(Number(el.value));
+    return Number.isFinite(n) && n >= 1 ? Math.min(3600, n) : fallback;
+  };
+  const fixedSec = clampSec($('intervalFixedSec'), 10);
+  let minSec = clampSec($('intervalMinSec'), RANDOM_MIN_SEC);
+  let maxSec = clampSec($('intervalMaxSec'), RANDOM_MAX_SEC);
+  if (minSec > maxSec) [minSec, maxSec] = [maxSec, minSec];
+  return { mode, fixedSec, minSec, maxSec };
+}
+
 function getNextIntervalMs() {
-  const val = $('intervalSelect').value;
-  if (val === 'random') {
-    const sec = Math.floor(Math.random() * (RANDOM_MAX_SEC - RANDOM_MIN_SEC + 1)) + RANDOM_MIN_SEC;
+  const { mode, fixedSec, minSec, maxSec } = getIntervalConfig();
+  if (mode === 'random') {
+    const sec = Math.floor(Math.random() * (maxSec - minSec + 1)) + minSec;
     return sec * 1000;
   }
-  return Number(val) || 10000;
+  return fixedSec * 1000;
+}
+
+function syncIntervalModeUi() {
+  const isRandom = $('intervalModeSelect').value !== 'fixed';
+  $('intervalRandomInputs').style.display = isRandom ? 'flex' : 'none';
+  $('intervalFixedInputs').style.display = isRandom ? 'none' : 'flex';
+  syncIntervalModeUi();
 }
 
 function updateIntervalNote() {
-  const val = $('intervalSelect').value;
+  const { mode, fixedSec, minSec, maxSec } = getIntervalConfig();
   if (isRecording) {
     const sec = Math.round(currentIntervalMs / 1000);
-    $('nextIntervalInfo').textContent = val === 'random'
-      ? `次回撮影間隔: ${sec}秒（10〜40秒ランダム）`
+    $('nextIntervalInfo').textContent = mode === 'random'
+      ? `次回撮影間隔: ${sec}秒（${minSec}〜${maxSec}秒ランダム）`
       : `次回撮影間隔: ${sec}秒（固定）`;
   } else {
-    $('nextIntervalInfo').textContent = val === 'random'
-      ? '次回撮影間隔: ランダム（10〜40秒）'
-      : `次回撮影間隔: ${Math.round(Number(val) / 1000)}秒（固定）`;
+    $('nextIntervalInfo').textContent = mode === 'random'
+      ? `次回撮影間隔: ランダム（${minSec}〜${maxSec}秒）`
+      : `次回撮影間隔: ${fixedSec}秒（固定）`;
   }
 }
 
@@ -359,7 +379,27 @@ $('resSelect').addEventListener('change', () => {
   $('hint').textContent = `出力解像度を ${W}×${H} (${selectedRatio}) に変更しました`;
 });
 $('fpsSelect').addEventListener('change', () => updateStats(true));
-$('intervalSelect').addEventListener('change', updateIntervalNote);
+$('intervalModeSelect').value = storeGet('komaclip_interval_mode', 'random') === 'fixed' ? 'fixed' : 'random';
+$('intervalFixedSec').value = storeGet('komaclip_interval_fixed', '10');
+$('intervalMinSec').value = storeGet('komaclip_interval_min', '10');
+$('intervalMaxSec').value = storeGet('komaclip_interval_max', '40');
+
+$('intervalModeSelect').addEventListener('change', () => {
+  storeSet('komaclip_interval_mode', $('intervalModeSelect').value);
+  syncIntervalModeUi();
+});
+$('intervalFixedSec').addEventListener('input', () => {
+  storeSet('komaclip_interval_fixed', $('intervalFixedSec').value);
+  updateIntervalNote();
+});
+$('intervalMinSec').addEventListener('input', () => {
+  storeSet('komaclip_interval_min', $('intervalMinSec').value);
+  updateIntervalNote();
+});
+$('intervalMaxSec').addEventListener('input', () => {
+  storeSet('komaclip_interval_max', $('intervalMaxSec').value);
+  updateIntervalNote();
+});
 
 $('ratioGroup').addEventListener('click', (e) => {
   const btn = e.target.closest('.ratio-btn');
@@ -367,9 +407,13 @@ $('ratioGroup').addEventListener('click', (e) => {
   setRatio(btn.dataset.ratio);
 });
 
-$('stillThreshold').addEventListener('input', () => {
-  $('stillThVal').textContent = `感度 ${Number($('stillThreshold').value).toFixed(1)}`;
-});
+const syncStillRange = () => {
+  const val = Number($('stillThreshold').value);
+  $('stillThVal').textContent = `感度 ${val.toFixed(1)}`;
+  $('stillRangeWrap')?.style.setProperty('--val', String(val));
+};
+syncStillRange();
+$('stillThreshold').addEventListener('input', syncStillRange);
 
 // ===== Monochrome Guides =====
 const GUIDE_SVGS = {

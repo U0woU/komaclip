@@ -48,11 +48,11 @@
         <div class="flash" id="flash"></div>
       </div>
 
-      <!-- Black Progress Bar -->
-      <div class="shot-progress-wrap">
+      <!-- Underline Progress Bar -->
+      <div class="shot-progress-wrap underline-loader-bar">
         <div class="shot-progress-meta">
-          <span id="shotBarLabel">次の撮影まで</span>
-          <span id="shotBarRemain">--</span>
+          <span class="underline-hover-label" id="shotBarLabel">次の撮影まで</span>
+          <span class="shot-bar-remain" id="shotBarRemain">--</span>
         </div>
         <div class="next-shot-track">
           <div class="next-shot-bar" id="nextShotBar"></div>
@@ -90,7 +90,26 @@
           </label>
           <span id="stillThVal" class="muted-text">感度 3.5</span>
         </div>
-        <input type="range" id="stillThreshold" min="1" max="15" step="0.5" value="3.5">
+                <div class="styled-range-wrap" id="stillRangeWrap" style="--val: 3.5; --min: 1; --max: 15">
+          <input type="range" id="stillThreshold" min="1" max="15" step="0.5" value="3.5" list="stillTicks" aria-label="静止・離席を自動破棄の感度">
+          <datalist id="stillTicks">
+            <option value="1" style="--idx: 1"></option>
+            <option value="2" style="--idx: 2"></option>
+            <option value="3" style="--idx: 3"></option>
+            <option value="4" style="--idx: 4"></option>
+            <option value="5" style="--idx: 5"></option>
+            <option value="6" style="--idx: 6"></option>
+            <option value="7" style="--idx: 7"></option>
+            <option value="8" style="--idx: 8"></option>
+            <option value="9" style="--idx: 9"></option>
+            <option value="10" style="--idx: 10"></option>
+            <option value="11" style="--idx: 11"></option>
+            <option value="12" style="--idx: 12"></option>
+            <option value="13" style="--idx: 13"></option>
+            <option value="14" style="--idx: 14"></option>
+            <option value="15" style="--idx: 15"></option>
+          </datalist>
+        </div>
         <div class="small-note">前回コマとの輝度差分が閾値未満なら保存せず破棄します。</div>
       </div>
 
@@ -141,15 +160,23 @@
         </div>
       </div>
       <div class="field">
-        <label for="intervalSelect">撮影間隔</label>
-        <select id="intervalSelect">
-          <option value="random" selected>ランダム（10〜40秒）</option>
-          <option value="5000">5秒（固定）</option>
-          <option value="10000">10秒（固定）</option>
-          <option value="15000">15秒（固定）</option>
-          <option value="20000">20秒（固定）</option>
-          <option value="30000">30秒（固定）</option>
-        </select>
+        <label for="intervalModeSelect">撮影間隔</label>
+        <div class="interval-controls">
+          <select id="intervalModeSelect" aria-label="撮影間隔モード">
+            <option value="random" selected>ランダム</option>
+            <option value="fixed">一定（固定）</option>
+          </select>
+          <div class="interval-inputs" id="intervalRandomInputs">
+            <input type="number" id="intervalMinSec" min="1" max="3600" step="1" value="10" aria-label="最小間隔（秒）">
+            <span class="interval-sep">〜</span>
+            <input type="number" id="intervalMaxSec" min="1" max="3600" step="1" value="40" aria-label="最大間隔（秒）">
+            <span class="interval-unit">秒</span>
+          </div>
+          <div class="interval-inputs" id="intervalFixedInputs" style="display:none;">
+            <input type="number" id="intervalFixedSec" min="1" max="3600" step="1" value="10" aria-label="固定間隔（秒）">
+            <span class="interval-unit">秒</span>
+          </div>
+        </div>
       </div>
       <div class="field">
         <label for="resSelect">解像度</label>
@@ -223,7 +250,7 @@
 
     <div class="version-row">
       <span>バージョン</span>
-      <span class="version-tag" id="appVersion">ver.1.0.0</span>
+      <span class="version-tag" id="appVersion">ver.1.0.2</span>
     </div>
 
     <div class="field">
@@ -253,7 +280,7 @@
 
     <ul class="spec-list">
       <li>バックグラウンド対策：Web Workerタイマー・無音AudioContext・ImageCapture直接取得に対応。</li>
-      <li>ランダム間隔：10秒〜40秒の範囲で毎コマ待機時間をランダム抽選します。</li>
+      <li>撮影間隔：一定（固定）またはランダム（最小〜最大秒）を自由に数値設定できます。</li>
       <li>手動コマ整理：「コマ整理」ボタンから不要画像の一時削除・復元・完全削除が可能です。</li>
     </ul>
   </div>
