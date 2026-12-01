@@ -1,6 +1,6 @@
-import { KomaStorage } from './koma-storage.js?v=1.0.3';
+import { KomaStorage } from './koma-storage.js?v=1.0.4';
 
-const APP_VERSION = 'ver.1.0.3';
+const APP_VERSION = 'ver.1.0.4';
 const RANDOM_MIN_SEC = 10;
 const RANDOM_MAX_SEC = 40;
 const DIFF_W = 48;
@@ -69,6 +69,7 @@ let droppedStillCount = 0;
 let prevLuma = null;
 let lastShotUrl = null;
 let lastStatKey = '';
+let exportedUrls = [];
 
 // Experimental still-drop alert media state
 let stillAlertUrl = null;
@@ -109,6 +110,11 @@ const formatTime = (ms) => {
   return h > 0 ? `${h}:${m}:${sec}` : `${m}:${sec}`;
 };
 
+function revokeExportedUrls() {
+  for (const url of exportedUrls) URL.revokeObjectURL(url);
+  exportedUrls = [];
+}
+
 function buildExportFilename() {
   const now = new Date();
   const yy = String(now.getFullYear()).slice(-2);
@@ -131,6 +137,48 @@ function getFrameKey(f, idx) {
 
 function canSwitchCamera() {
   return !isRecording || isPaused;
+}
+
+async function requestWakeLockSafe() {
+  if (!('wakeLock' in navigator) || wakeLock) return;
+  try {
+    wakeLock = await navigator.wakeLock.request('screen');
+    wakeLock.addEventListener('release', () => { wakeLock = null; });
+  } catch {}
+}
+
+async function releaseWakeLockSafe() {
+  if (!wakeLock) return;
+  const wl = wakeLock;
+  wakeLock = null;
+  try { await wl.release(); } catch {}
+}
+
+async function refreshLastShotPreview() {
+  const active = getActiveFrames();
+  const latest = active[active.length - 1];
+  if (!latest) {
+    if (lastShotUrl) {
+      URL.revokeObjectURL(lastShotUrl);
+      lastShotUrl = null;
+    }
+    $('lastShotImg').style.display = 'none';
+    if (!previewStream) {
+      $('placeholder').style.display = 'grid';
+    }
+    return;
+  }
+  try {
+    const blob = await loadFrameBlobSafe(latest);
+    if (!blob) return;
+    if (lastShotUrl) URL.revokeObjectURL(lastShotUrl);
+    lastShotUrl = URL.createObjectURL(blob);
+    $('lastShotImg').src = lastShotUrl;
+    if (!previewStream) {
+      $('lastShotImg').style.display = 'block';
+      $('placeholder').style.display = 'none';
+    }
+  } catch {}
 }
 
 function getIntervalConfig() {
@@ -375,16 +423,19 @@ function startWorkerTimer() {
   };
 }
 
-// Recover immediately if returning from deep OS sleep
+// Recover immediately if returning from deep OS sleep or tab switch
 document.addEventListener('visibilitychange', async () => {
   if (!isRecording || isPaused) return;
   if (bgAudioCtx && bgAudioCtx.state === 'suspended') {
     bgAudioCtx.resume().catch(() => {});
   }
-  if (!document.hidden && Date.now() >= nextShotTime && !isCapturing) {
-    const now = Date.now();
-    scheduleNextShot(now);
-    await captureOneShotBurst();
+  if (!document.hidden) {
+    requestWakeLockSafe();
+    if (Date.now() >= nextShotTime && !isCapturing) {
+      const now = Date.now();
+      scheduleNextShot(now);
+      await captureOneShotBurst();
+    }
   }
 });
 
@@ -707,6 +758,7 @@ $('filmToggleExcludeBtn').addEventListener('click', async () => {
     }
   }
   updateStats(true);
+  await refreshLastShotPreview();
   await renderFilmstrip();
   $('hint').textContent = '選択したコマの一時削除／復元を切り替えました';
 });
@@ -732,7 +784,16 @@ $('filmDeleteBtn').addEventListener('click', async () => {
   frames = remaining;
   selectedFrameKeys.clear();
   updateStats(true);
-  await renderFilmstrip();
+  updateRestoreButtonLabels(frames.length);
+  await refreshLastShotPreview();
+  if (getActiveFrames().length < 2) {
+    $('exportCard').style.display = 'none';
+  }
+  if (frames.length === 0) {
+    setFilmstripOpen(false);
+  } else {
+    await renderFilmstrip();
+  }
   $('hint').textContent = `${count}枚のコマを完全削除しました`;
 });
 
@@ -1134,6 +1195,9 @@ function setCameraSwitchUiDisabled(disabled) {
 
 function setRecordingLockUi(recording, paused = false) {
   $('resSelect').disabled = recording;
+  $('ratioGroup').querySelectorAll('.ratio-btn').forEach((b) => {
+    b.disabled = recording;
+  });
   // Allow camera selection & 60fps framing check when idle OR paused
   setCameraSwitchUiDisabled(recording && !paused);
 }
@@ -1141,12 +1205,19 @@ function setRecordingLockUi(recording, paused = false) {
 $('startBtn').addEventListener('click', async () => {
   stopPreviewStream(false);
 
+  // Wait briefly if a previous capture cleanup is still finishing
+  const waitStart = performance.now();
+  while (isCapturing && performance.now() - waitStart < 2000) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+
   try { await storage.clearAll(); } catch {}
   calcOutputSize();
   try { await storage.saveMeta({ W, H, selectedRatio, elapsedMs: 0 }); } catch {}
 
   if (lastShotUrl) { URL.revokeObjectURL(lastShotUrl); lastShotUrl = null; }
   $('lastShotImg').style.display = 'none';
+  revokeExportedUrls();
 
   frames = [];
   selectedFrameKeys.clear();
@@ -1173,9 +1244,7 @@ $('startBtn').addEventListener('click', async () => {
   if ($('bgBeepKeepAliveCheck').checked) {
     startBgBeepKeepAlive();
   }
-  if ('wakeLock' in navigator) {
-    try { wakeLock = await navigator.wakeLock.request('screen'); } catch {}
-  }
+  await requestWakeLockSafe();
 
   startWorkerTimer();
   await captureOneShotBurst();
@@ -1197,6 +1266,10 @@ $('pauseBtn').addEventListener('click', () => {
     setRecordingLockUi(true, false);
     setBadge('recording', '録画中');
     setStageGlow('recording');
+    if (bgAudioCtx && bgAudioCtx.state === 'suspended') {
+      bgAudioCtx.resume().catch(() => {});
+    }
+    requestWakeLockSafe();
     lastTick = Date.now();
     scheduleNextShot(lastTick);
     $('hint').textContent = `録画を再開しました（カメラ: ${getSelectedCameraLabel()}）`;
@@ -1212,7 +1285,7 @@ $('stopRecBtn').addEventListener('click', () => {
   $('nextShotBar').style.width = '0%';
   $('shotBarRemain').textContent = '--';
   $('camSleepBadge').style.display = 'none';
-  if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+  releaseWakeLockSafe();
 
   $('startBtn').disabled = false;
   setRecordingLockUi(false, false);
@@ -1223,6 +1296,7 @@ $('stopRecBtn').addEventListener('click', () => {
   setStageGlow('');
   updateIntervalNote();
   updateStats(true);
+  updateRestoreButtonLabels(frames.length);
 
   const activeCount = getActiveFrames().length;
   if (activeCount >= 2) {
@@ -1252,6 +1326,12 @@ $('exportWebmBtn').addEventListener('click', async () => {
     $('hint').textContent = '書き出す有効コマが2枚以上必要です';
     return;
   }
+  if (typeof MediaRecorder === 'undefined') {
+    setBadge('error', '書き出し不可');
+    setStageGlow('error');
+    $('hint').textContent = 'このブラウザは MediaRecorder による WebM 書き出しに対応していません';
+    return;
+  }
   $('exportWebmBtn').disabled = true;
   $('exportCard').style.display = 'grid';
 
@@ -1259,6 +1339,7 @@ $('exportWebmBtn').addEventListener('click', async () => {
   const [comp, cctx] = makeCanvas(W, H);
   comp.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;pointer-events:none;';
   document.body.appendChild(comp);
+  let stream = null;
 
   try {
     setProgress(true, 'WebM書き出し準備中...', 2);
@@ -1266,12 +1347,15 @@ $('exportWebmBtn').addEventListener('click', async () => {
       'video/webm;codecs=vp9',
       'video/webm;codecs=vp8',
       'video/webm'
-    ].find((m) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m)) || '';
+    ].find((m) => MediaRecorder.isTypeSupported(m)) || '';
 
-    const stream = comp.captureStream(fps);
+    stream = comp.captureStream(fps);
     const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 5_000_000 } : {});
     const chunks = [];
-    const done = new Promise((r) => { rec.onstop = r; });
+    const done = new Promise((resolve, reject) => {
+      rec.onstop = resolve;
+      rec.onerror = (ev) => reject(ev.error || new Error('MediaRecorder エラーが発生しました'));
+    });
     rec.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunks.push(e.data); };
 
     rec.start();
@@ -1301,9 +1385,11 @@ $('exportWebmBtn').addEventListener('click', async () => {
     if (outBlob.size === 0) throw new Error('WebMデータが0バイトになりました');
 
     const filename = buildExportFilename();
+    const outUrl = URL.createObjectURL(outBlob);
+    exportedUrls.push(outUrl);
     const a = Object.assign(document.createElement('a'), {
       className: 'dl-link',
-      href: URL.createObjectURL(outBlob),
+      href: outUrl,
       download: filename,
       textContent: `${filename} をダウンロード (${(outBlob.size / 1024 / 1024).toFixed(2)} MB / ${activeFrames.length}コマ)`
     });
@@ -1317,6 +1403,7 @@ $('exportWebmBtn').addEventListener('click', async () => {
     setStageGlow('error');
     $('hint').textContent = `WebM書き出しエラー: ${e.message}`;
   } finally {
+    if (stream) stream.getTracks().forEach((t) => t.stop());
     comp.remove();
     setProgress(false);
     $('exportWebmBtn').disabled = isRecording || getActiveFrames().length < 2;
@@ -1352,6 +1439,12 @@ async function restoreFromDb(closeSettingsAfter = false) {
       if (restored.meta.selectedRatio) setRatio(restored.meta.selectedRatio);
       W = restored.meta.W || W;
       H = restored.meta.H || H;
+      capCanvas.width = W;
+      capCanvas.height = H;
+      const longSide = String(Math.max(W, H));
+      if (['854', '1280', '1920'].includes(longSide)) {
+        $('resSelect').value = longSide;
+      }
       elapsedMs = restored.meta.elapsedMs || 0;
     }
     if (restored.lastBlob) {
@@ -1360,10 +1453,12 @@ async function restoreFromDb(closeSettingsAfter = false) {
       $('lastShotImg').src = lastShotUrl;
       $('lastShotImg').style.display = 'block';
       $('placeholder').style.display = 'none';
+    } else {
+      await refreshLastShotPreview();
     }
     updateStats(true);
     updateRestoreButtonLabels(frames.length);
-    $('exportCard').style.display = 'grid';
+    $('exportCard').style.display = getActiveFrames().length >= 2 ? 'grid' : 'none';
     $('dbStatus').textContent = `復元済 (${frames.length}枚)`;
     setBadge('done', '復元完了');
     setStageGlow('');
@@ -1390,6 +1485,7 @@ $('settingsClearDbBtn').addEventListener('click', async () => {
   prevLuma = null;
   elapsedMs = 0;
   if (lastShotUrl) { URL.revokeObjectURL(lastShotUrl); lastShotUrl = null; }
+  revokeExportedUrls();
   $('lastShotImg').style.display = 'none';
   $('placeholder').style.display = 'grid';
   $('exportCard').style.display = 'none';
@@ -1428,6 +1524,8 @@ window.addEventListener('beforeunload', () => {
   stopPreviewStream(false);
   stopBgBeepKeepAlive();
   revokeFilmThumbs();
+  revokeExportedUrls();
+  if (lastShotUrl) URL.revokeObjectURL(lastShotUrl);
   if (stillAlertUrl) URL.revokeObjectURL(stillAlertUrl);
-  if (wakeLock) wakeLock.release().catch(() => {});
+  releaseWakeLockSafe();
 });

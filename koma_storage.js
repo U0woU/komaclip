@@ -28,6 +28,9 @@ export class KomaStorage {
           this.db?.close();
           this.db = null;
         };
+        this.db.onclose = () => {
+          this.db = null;
+        };
         resolve(this.db);
       };
       req.onerror = () => reject(req.error);
@@ -47,6 +50,7 @@ export class KomaStorage {
         tx.objectStore('meta').put({ key: 'current', ...data, updatedAt: Date.now() });
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error('メタデータ保存が中断されました'));
       });
     });
   }
@@ -65,6 +69,7 @@ export class KomaStorage {
         });
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error('アラート音保存が中断されました'));
       });
     });
   }
@@ -87,6 +92,7 @@ export class KomaStorage {
         tx.objectStore('meta').delete('stillAlertSound');
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error('アラート音削除が中断されました'));
       });
     });
   }
@@ -96,14 +102,17 @@ export class KomaStorage {
       const db = await this.init();
       return new Promise((resolve, reject) => {
         const tx = db.transaction('frames', 'readwrite');
+        let addedId = null;
         const req = tx.objectStore('frames').add({
           blob,
           elapsedMs,
           excluded: false,
           createdAt: Date.now()
         });
-        req.onsuccess = () => resolve(req.result);
+        req.onsuccess = () => { addedId = req.result; };
+        tx.oncomplete = () => resolve(addedId);
         tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error('フレーム保存が中断されました'));
       });
     });
   }
@@ -126,6 +135,7 @@ export class KomaStorage {
         tx.objectStore('frames').delete(id);
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error('フレーム削除が中断されました'));
       });
     });
   }
@@ -146,6 +156,7 @@ export class KomaStorage {
         };
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error('フレーム更新が中断されました'));
       });
     });
   }
@@ -194,6 +205,7 @@ export class KomaStorage {
         tx.objectStore('frames').clear();
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error('データ消去が中断されました'));
       });
     });
   }

@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>KomaClip — 省電力タイムラプス撮影</title>
-  <link rel="stylesheet" href="./style.css?v=1.0.3">
+  <link rel="stylesheet" href="./style.css?v=1.0.4">
 </head>
 <body>
 <div class="app">
@@ -90,24 +90,24 @@
           <span id="stillThVal" class="muted-text">感度 3.5</span>
         </div>
         <div class="styled-range-wrap" id="stillRangeWrap" style="--val: 3.5; --min: 1; --max: 15">
-          <input type="range" id="stillThreshold" min="1" max="15" step="0.5" value="3.5" list="stillTicks" aria-label="静止・離席を自動破棄の感度">
-          <datalist id="stillTicks">
-            <option value="1" style="--idx: 1"></option>
-            <option value="2" style="--idx: 2"></option>
-            <option value="3" style="--idx: 3"></option>
-            <option value="4" style="--idx: 4"></option>
-            <option value="5" style="--idx: 5"></option>
-            <option value="6" style="--idx: 6"></option>
-            <option value="7" style="--idx: 7"></option>
-            <option value="8" style="--idx: 8"></option>
-            <option value="9" style="--idx: 9"></option>
-            <option value="10" style="--idx: 10"></option>
-            <option value="11" style="--idx: 11"></option>
-            <option value="12" style="--idx: 12"></option>
-            <option value="13" style="--idx: 13"></option>
-            <option value="14" style="--idx: 14"></option>
-            <option value="15" style="--idx: 15"></option>
-          </datalist>
+          <input type="range" id="stillThreshold" min="1" max="15" step="0.5" value="3.5" aria-label="静止・離席を自動破棄の感度">
+          <div class="range-ticks" aria-hidden="true">
+            <span style="--idx: 1"></span>
+            <span style="--idx: 2"></span>
+            <span style="--idx: 3"></span>
+            <span style="--idx: 4"></span>
+            <span style="--idx: 5"></span>
+            <span style="--idx: 6"></span>
+            <span style="--idx: 7"></span>
+            <span style="--idx: 8"></span>
+            <span style="--idx: 9"></span>
+            <span style="--idx: 10"></span>
+            <span style="--idx: 11"></span>
+            <span style="--idx: 12"></span>
+            <span style="--idx: 13"></span>
+            <span style="--idx: 14"></span>
+            <span style="--idx: 15"></span>
+          </div>
         </div>
         <div class="small-note">前回コマとの輝度差分が閾値未満なら保存せず破棄します。</div>
       </div>
@@ -240,7 +240,7 @@
 
     <div class="version-row">
       <span>バージョン</span>
-      <span class="version-tag" id="appVersion">ver.1.0.3</span>
+      <span class="version-tag" id="appVersion">ver.1.0.4</span>
     </div>
 
     <div class="field">
@@ -322,6 +322,6 @@
 <!-- Hidden Media Element for Experimental Still-Drop Alert Sound (supports MP4 / audio) -->
 <video id="stillAlertMedia" playsinline style="display:none;"></video>
 
-<script type="module" src="./app.js?v=1.0.3"></script>
+<script type="module" src="./app.js?v=1.0.4"></script>
 </body>
 </html>
