@@ -12,6 +12,14 @@
   --bar-track: #d4d4d4;
   --bar-fill: #000000;
   --stage-ar: 0.5625;
+  --glow-rec-border: rgba(16, 185, 129, 0.55);
+  --glow-rec-soft: rgba(16, 185, 129, 0.22);
+  --glow-rec-strong: rgba(16, 185, 129, 0.42);
+  --glow-rec-dot: #10b981;
+  --glow-err-border: rgba(239, 68, 68, 0.65);
+  --glow-err-soft: rgba(239, 68, 68, 0.26);
+  --glow-err-strong: rgba(239, 68, 68, 0.48);
+  --glow-err-dot: #ef4444;
 }
 
 [data-theme="dark"] {
@@ -27,6 +35,14 @@
   --stage-bg: #050505;
   --bar-track: #b8b8b8;
   --bar-fill: #000000;
+  --glow-rec-border: rgba(52, 211, 153, 0.5);
+  --glow-rec-soft: rgba(52, 211, 153, 0.18);
+  --glow-rec-strong: rgba(52, 211, 153, 0.38);
+  --glow-rec-dot: #34d399;
+  --glow-err-border: rgba(248, 113, 113, 0.6);
+  --glow-err-soft: rgba(248, 113, 113, 0.24);
+  --glow-err-strong: rgba(248, 113, 113, 0.48);
+  --glow-err-dot: #f87171;
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -93,8 +109,9 @@ body {
   align-items: center;
   justify-content: center;
   gap: 6px;
+  transition: border-color 0.25s, background 0.25s, box-shadow 0.35s;
 }
-.pill-btn, .mini-btn { cursor: pointer; transition: border-color 0.15s, background 0.15s; }
+.pill-btn, .mini-btn { cursor: pointer; }
 .pill-btn:hover, .mini-btn:hover { border-color: var(--border-strong); background: var(--surface-2); }
 .mini-btn { height: 28px; padding: 0 10px; font-size: 12px; }
 
@@ -103,10 +120,27 @@ body {
   height: 7px;
   border-radius: 50%;
   background: var(--muted);
+  transition: background 0.25s, box-shadow 0.25s;
+}
+.badge.recording {
+  border-color: var(--glow-rec-border);
+  box-shadow: 0 0 14px var(--glow-rec-soft);
+  animation: badgeGlowRec 2.6s ease-in-out infinite;
 }
 .badge.recording .led {
-  background: var(--text);
-  animation: blink 1.2s infinite;
+  background: var(--glow-rec-dot);
+  box-shadow: 0 0 8px var(--glow-rec-dot);
+  animation: blink 1.4s infinite;
+}
+.badge.error {
+  border-color: var(--glow-err-border);
+  box-shadow: 0 0 16px var(--glow-err-soft);
+  animation: badgeGlowErr 1.8s ease-in-out infinite;
+}
+.badge.error .led {
+  background: var(--glow-err-dot);
+  box-shadow: 0 0 9px var(--glow-err-dot);
+  animation: blink 0.9s infinite;
 }
 .badge.paused .led {
   background: transparent;
@@ -115,7 +149,15 @@ body {
 .badge.done .led {
   background: var(--text);
 }
-@keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.2; } }
+@keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.28; } }
+@keyframes badgeGlowRec {
+  0%, 100% { box-shadow: 0 0 8px var(--glow-rec-soft); }
+  50% { box-shadow: 0 0 18px var(--glow-rec-strong); }
+}
+@keyframes badgeGlowErr {
+  0%, 100% { box-shadow: 0 0 10px var(--glow-err-soft); }
+  50% { box-shadow: 0 0 22px var(--glow-err-strong); }
+}
 
 /* Cards */
 .card {
@@ -150,7 +192,33 @@ body {
   overflow: hidden;
   border: 1px solid var(--border);
   background: var(--stage-bg);
+  transition: border-color 0.35s ease, box-shadow 0.45s ease;
 }
+.stage-wrap.state-recording {
+  border-color: var(--glow-rec-border);
+  animation: stageGlowRec 3s ease-in-out infinite;
+}
+.stage-wrap.state-error {
+  border-color: var(--glow-err-border);
+  animation: stageGlowErr 2s ease-in-out infinite;
+}
+@keyframes stageGlowRec {
+  0%, 100% {
+    box-shadow: 0 0 14px var(--glow-rec-soft), 0 0 32px var(--glow-rec-soft);
+  }
+  50% {
+    box-shadow: 0 0 24px var(--glow-rec-strong), 0 0 54px var(--glow-rec-soft);
+  }
+}
+@keyframes stageGlowErr {
+  0%, 100% {
+    box-shadow: 0 0 16px var(--glow-err-soft), 0 0 36px var(--glow-err-soft);
+  }
+  50% {
+    box-shadow: 0 0 28px var(--glow-err-strong), 0 0 60px var(--glow-err-soft);
+  }
+}
+
 #preview, #lastShotImg {
   position: absolute;
   inset: 0;
@@ -173,7 +241,7 @@ body {
   z-index: 5;
 }
 .stage-placeholder h2 { font-size: 16px; font-weight: 700; }
-.stage-placeholder p { font-size: 13px; color: var(--muted); max-width: 260px; }
+.stage-placeholder p { font-size: 13px; color: var(--muted); max-width: 260px; margin: 0 auto; }
 
 .cam-sleep-badge {
   position: absolute;
@@ -188,9 +256,6 @@ body {
   font-weight: 600;
   border: 1px solid #3a3a3a;
 }
-
-.guide-layer { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
-.guide-layer svg { width: 100%; height: 100%; display: block; }
 
 /* Underline Counter Progress Bar Under Stage */
 .shot-progress-wrap.underline-loader-bar {
@@ -288,7 +353,7 @@ body {
   gap: 8px;
 }
 .check-row { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; cursor: pointer; }
-.check-row input { width: 16px; height: 16px; accent-color: var(--text); }
+.check-row input { width: 16px; height: 16px; accent-color: var(--text); flex-shrink: 0; }
 
 /* Filmstrip (Manual Frame Manager) */
 .filmstrip-card {
@@ -391,12 +456,13 @@ body {
 }
 .settings-row {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
   gap: 10px;
   align-items: start;
 }
 .field { display: grid; gap: 5px; }
 .field label { font-size: 12px; color: var(--muted); font-weight: 600; }
+.field label.check-row { font-size: 13px; color: var(--text); }
 select {
   height: 38px;
   padding: 0 10px;
@@ -610,6 +676,28 @@ input[type="range"] { width: 100%; height: 24px; accent-color: var(--text); curs
 
 .muted-text { font-size: 13px; color: var(--muted); }
 .small-note { font-size: 12px; color: var(--muted); line-height: 1.5; }
+
+/* Settings Modal: Experimental & Storage */
+.exp-section {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  gap: 10px;
+}
+.exp-panel {
+  display: grid;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.storage-btns {
+  display: grid;
+  gap: 8px;
+}
+.storage-btns .btn {
+  width: 100%;
+}
 
 /* Export */
 .progress-wrap { display: none; gap: 5px; }

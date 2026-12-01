@@ -1,6 +1,6 @@
-import { KomaStorage } from './koma-storage.js?v=1.0.2';
+import { KomaStorage } from './koma-storage.js?v=1.0.3';
 
-const APP_VERSION = 'ver.1.0.2';
+const APP_VERSION = 'ver.1.0.3';
 const RANDOM_MIN_SEC = 10;
 const RANDOM_MAX_SEC = 40;
 const DIFF_W = 48;
@@ -16,9 +16,6 @@ const storeGet = (key, fallback = '') => {
 };
 const storeSet = (key, val) => {
   try { localStorage.setItem(key, val); } catch {}
-};
-const storeRemove = (key) => {
-  try { localStorage.removeItem(key); } catch {}
 };
 
 // Fallback IndexedDB helpers
@@ -41,25 +38,14 @@ async function restoreSummarySafe() {
   if (typeof storage.restoreSummary === 'function') {
     return await storage.restoreSummary();
   }
-  if (typeof storage.restoreAll === 'function') {
-    const old = await storage.restoreAll();
-    const list = (old.frames || []).map((r) => ({
-      id: r.id,
-      blob: r.blob || null,
-      excluded: !!r.excluded,
-      elapsedMs: r.elapsedMs || 0
-    }));
-    const lastBlob = list.length > 0 ? list[list.length - 1].blob : null;
-    return { meta: old.meta || null, frames: list, lastBlob };
-  }
   return { meta: null, frames: [], lastBlob: null };
 }
 
 // ===== State =====
 let previewStream = null;
-let bgStream = null;
-let bgVideo = null;
 let bgAudioCtx = null;
+let bgBeepOsc = null;
+let bgBeepTickCount = 0;
 let videoDevices = [];
 let selectedDeviceId = storeGet('komaclip_camera_id', '');
 let wakeLock = null;
@@ -84,6 +70,10 @@ let prevLuma = null;
 let lastShotUrl = null;
 let lastStatKey = '';
 
+// Experimental still-drop alert media state
+let stillAlertUrl = null;
+let stillAlertFileLabel = '';
+
 // Filmstrip state (only active when user clicks "コマ整理")
 let isFilmstripOpen = false;
 let selectedFrameKeys = new Set();
@@ -105,6 +95,12 @@ const setBadge = (cls, text) => {
   $('badgeText').textContent = text;
 };
 
+const setStageGlow = (state = '') => {
+  const wrap = $('stageWrap');
+  wrap.classList.toggle('state-recording', state === 'recording');
+  wrap.classList.toggle('state-error', state === 'error');
+};
+
 const formatTime = (ms) => {
   const s = Math.max(0, Math.floor(ms / 1000));
   const h = Math.floor(s / 3600);
@@ -112,6 +108,14 @@ const formatTime = (ms) => {
   const sec = String(s % 60).padStart(2, '0');
   return h > 0 ? `${h}:${m}:${sec}` : `${m}:${sec}`;
 };
+
+function buildExportFilename() {
+  const now = new Date();
+  const yy = String(now.getFullYear()).slice(-2);
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  return `kc-${yy}${mm}${dd}.webm`;
+}
 
 function getFps() {
   return Number($('fpsSelect').value || 15);
@@ -123,6 +127,10 @@ function getActiveFrames() {
 
 function getFrameKey(f, idx) {
   return f.id != null ? `id:${f.id}` : `idx:${idx}:${f.elapsedMs}`;
+}
+
+function canSwitchCamera() {
+  return !isRecording || isPaused;
 }
 
 function getIntervalConfig() {
@@ -151,7 +159,7 @@ function syncIntervalModeUi() {
   const isRandom = $('intervalModeSelect').value !== 'fixed';
   $('intervalRandomInputs').style.display = isRandom ? 'flex' : 'none';
   $('intervalFixedInputs').style.display = isRandom ? 'none' : 'flex';
-  syncIntervalModeUi();
+  updateIntervalNote();
 }
 
 function updateIntervalNote() {
@@ -189,31 +197,111 @@ function updateStats(force = false) {
   $('manageFramesBtn').disabled = totalCount === 0;
 }
 
-// ===== Background Keep-Alive (Silent AudioContext) =====
-function startBgAudioKeepAlive() {
-  stopBgAudioKeepAlive();
+// ===== Background Keep-Alive (Silent Beep AudioContext Only, No Low-FPS Camera) =====
+function triggerSilentBeepPulse() {
+  if (!bgAudioCtx) return;
+  try {
+    if (bgAudioCtx.state === 'suspended') {
+      bgAudioCtx.resume().catch(() => {});
+    }
+    const now = bgAudioCtx.currentTime;
+    const osc = bgAudioCtx.createOscillator();
+    const gain = bgAudioCtx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(440, now);
+    // Ultra-low gain: inaudible to human ears, keeps browser audio pipeline active
+    gain.gain.setValueAtTime(0.00001, now);
+    gain.gain.exponentialRampToValueAtTime(0.000001, now + 0.06);
+    osc.connect(gain);
+    gain.connect(bgAudioCtx.destination);
+    osc.start(now);
+    osc.stop(now + 0.065);
+  } catch {}
+}
+
+function startBgBeepKeepAlive() {
+  stopBgBeepKeepAlive();
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   if (!AudioCtx) return;
   try {
     bgAudioCtx = new AudioCtx();
     const osc = bgAudioCtx.createOscillator();
     const gain = bgAudioCtx.createGain();
+    osc.type = 'sine';
     osc.frequency.value = 1;
-    gain.gain.value = 0.00001;
+    gain.gain.value = 0.000005;
     osc.connect(gain);
     gain.connect(bgAudioCtx.destination);
     osc.start();
+    bgBeepOsc = osc;
+    bgBeepTickCount = 0;
     if (bgAudioCtx.state === 'suspended') {
       bgAudioCtx.resume().catch(() => {});
     }
+    triggerSilentBeepPulse();
   } catch {}
 }
 
-function stopBgAudioKeepAlive() {
+function stopBgBeepKeepAlive() {
+  if (bgBeepOsc) {
+    try { bgBeepOsc.stop(); } catch {}
+    bgBeepOsc = null;
+  }
   if (bgAudioCtx) {
     bgAudioCtx.close().catch(() => {});
     bgAudioCtx = null;
   }
+  bgBeepTickCount = 0;
+}
+
+// ===== Experimental Feature: Still-Drop Alert Sound (MP4 / Audio) =====
+function updateStillAlertUi() {
+  const hasSound = !!stillAlertUrl;
+  $('stillAlertFileName').textContent = hasSound
+    ? `選択ファイル: ${stillAlertFileLabel}`
+    : '選択ファイル: 未選択（MP4 / MP3 / WAV 等）';
+  $('stillAlertTestBtn').disabled = !hasSound;
+  $('stillAlertClearBtn').disabled = !hasSound;
+}
+
+function setStillAlertMediaBlob(blob, name) {
+  if (stillAlertUrl) {
+    URL.revokeObjectURL(stillAlertUrl);
+    stillAlertUrl = null;
+  }
+  const media = $('stillAlertMedia');
+  if (blob) {
+    stillAlertUrl = URL.createObjectURL(blob);
+    stillAlertFileLabel = name || 'alert.mp4';
+    media.src = stillAlertUrl;
+    media.load();
+  } else {
+    stillAlertFileLabel = '';
+    media.pause();
+    media.removeAttribute('src');
+    media.load();
+  }
+  updateStillAlertUi();
+}
+
+function playStillAlertSound() {
+  if (!$('expFeaturesCheck').checked || !$('stillAlertSoundCheck').checked) return;
+  if (!stillAlertUrl) return;
+  const media = $('stillAlertMedia');
+  try {
+    media.pause();
+    media.currentTime = 0;
+    media.volume = 1.0;
+    media.muted = false;
+    media.play().catch((err) => {
+      console.warn('静止アラート音の再生をスキップ:', err);
+    });
+  } catch {}
+}
+
+function syncExpFeaturesUi() {
+  const on = $('expFeaturesCheck').checked;
+  $('expFeaturesPanel').style.display = on ? 'grid' : 'none';
 }
 
 // ===== Worker Timer & Unthrottled Sleep =====
@@ -267,6 +355,14 @@ function startWorkerTimer() {
     lastTick = now;
     updateStats();
 
+    if ($('bgBeepKeepAliveCheck').checked) {
+      bgBeepTickCount++;
+      if (bgBeepTickCount >= 4) {
+        bgBeepTickCount = 0;
+        triggerSilentBeepPulse();
+      }
+    }
+
     const remain = Math.max(0, nextShotTime - now);
     const pct = Math.min(100, ((currentIntervalMs - remain) / currentIntervalMs) * 100);
     $('nextShotBar').style.width = `${pct.toFixed(1)}%`;
@@ -319,10 +415,78 @@ $('confirmModal').addEventListener('click', (e) => {
 
 // ===== Settings Modal & Version =====
 $('appVersion').textContent = APP_VERSION;
-const savedBgMode = storeGet('komaclip_bg_stable', '1');
-$('bgStableModeCheck').checked = savedBgMode !== '0';
-$('bgStableModeCheck').addEventListener('change', () => {
-  storeSet('komaclip_bg_stable', $('bgStableModeCheck').checked ? '1' : '0');
+
+const savedBgBeep = storeGet('komaclip_bg_beep', '1');
+$('bgBeepKeepAliveCheck').checked = savedBgBeep !== '0';
+$('bgBeepKeepAliveCheck').addEventListener('change', () => {
+  const enabled = $('bgBeepKeepAliveCheck').checked;
+  storeSet('komaclip_bg_beep', enabled ? '1' : '0');
+  if (isRecording && !isPaused) {
+    if (enabled) startBgBeepKeepAlive();
+    else stopBgBeepKeepAlive();
+  }
+});
+
+$('expFeaturesCheck').checked = storeGet('komaclip_exp_enabled', '0') === '1';
+$('stillAlertSoundCheck').checked = storeGet('komaclip_still_alert', '0') === '1';
+syncExpFeaturesUi();
+updateStillAlertUi();
+
+$('expFeaturesCheck').addEventListener('change', () => {
+  storeSet('komaclip_exp_enabled', $('expFeaturesCheck').checked ? '1' : '0');
+  syncExpFeaturesUi();
+});
+$('stillAlertSoundCheck').addEventListener('change', () => {
+  storeSet('komaclip_still_alert', $('stillAlertSoundCheck').checked ? '1' : '0');
+});
+
+$('stillAlertPickBtn').addEventListener('click', () => {
+  $('stillAlertFileInput').click();
+});
+
+$('stillAlertFileInput').addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    await storage.saveAlertSound({ blob: file, name: file.name, type: file.type });
+    setStillAlertMediaBlob(file, file.name);
+    $('hint').textContent = `静止アラート音を設定しました: ${file.name}`;
+  } catch (err) {
+    setStillAlertMediaBlob(file, file.name);
+    $('hint').textContent = `アラート音を読み込みました（一時保持）: ${file.name}`;
+    console.warn('アラート音のIndexedDB保存に失敗:', err);
+  }
+});
+
+$('stillAlertTestBtn').addEventListener('click', () => {
+  if (!stillAlertUrl) return;
+  const media = $('stillAlertMedia');
+  if (!media.paused) {
+    media.pause();
+    media.currentTime = 0;
+    $('stillAlertTestBtn').textContent = 'テスト再生';
+    return;
+  }
+  media.currentTime = 0;
+  media.volume = 1.0;
+  media.muted = false;
+  $('stillAlertTestBtn').textContent = '停止';
+  media.play().catch((err) => {
+    $('stillAlertTestBtn').textContent = 'テスト再生';
+    $('hint').textContent = `テスト再生に失敗: ${err.message}`;
+  });
+});
+
+$('stillAlertMedia').addEventListener('ended', () => {
+  $('stillAlertTestBtn').textContent = 'テスト再生';
+});
+
+$('stillAlertClearBtn').addEventListener('click', async () => {
+  try { await storage.deleteAlertSound(); } catch {}
+  setStillAlertMediaBlob(null, '');
+  $('stillAlertTestBtn').textContent = 'テスト再生';
+  $('hint').textContent = '静止アラート音のファイルをクリアしました';
 });
 
 function setSettingsOpen(open) {
@@ -370,7 +534,7 @@ function setRatio(ratio) {
     b.classList.toggle('active', b.dataset.ratio === selectedRatio);
   });
   calcOutputSize();
-  renderGuide();
+  $('stageRatioLabel').textContent = `プレビュー (${selectedRatio})`;
 }
 
 $('resSelect').addEventListener('change', () => {
@@ -415,26 +579,9 @@ const syncStillRange = () => {
 syncStillRange();
 $('stillThreshold').addEventListener('input', syncStillRange);
 
-// ===== Monochrome Guides =====
-const GUIDE_SVGS = {
-  study: ['ノート・手元ガイド', '<rect x="260" y="160" width="1080" height="580" rx="14" fill="none" stroke="rgba(255,255,255,0.65)" stroke-width="2.5" stroke-dasharray="12 10"/><line x1="775" y1="450" x2="825" y2="450" stroke="rgba(255,255,255,0.8)" stroke-width="2"/><line x1="800" y1="425" x2="800" y2="475" stroke="rgba(255,255,255,0.8)" stroke-width="2"/>'],
-  thirds: ['三分割グリッド', '<line x1="533" y1="0" x2="533" y2="900" stroke="rgba(255,255,255,0.4)" stroke-width="2"/><line x1="1066" y1="0" x2="1066" y2="900" stroke="rgba(255,255,255,0.4)" stroke-width="2"/><line x1="0" y1="300" x2="1600" y2="300" stroke="rgba(255,255,255,0.4)" stroke-width="2"/><line x1="0" y1="600" x2="1600" y2="600" stroke="rgba(255,255,255,0.4)" stroke-width="2"/>'],
-  horizon: ['水平・中心線', '<line x1="0" y1="450" x2="1600" y2="450" stroke="rgba(255,255,255,0.65)" stroke-width="2"/><line x1="800" y1="0" x2="800" y2="900" stroke="rgba(255,255,255,0.4)" stroke-width="2" stroke-dasharray="10 10"/>']
-};
-function renderGuide() {
-  const g = GUIDE_SVGS[$('guideSelect').value];
-  $('guideLabel').textContent = `${g ? g[0] : 'ガイドなし'} (${selectedRatio})`;
-  $('guideLayer').innerHTML = g ? `<svg viewBox="0 0 1600 900" preserveAspectRatio="none">${g[1]}</svg>` : '';
-}
-$('guideSelect').addEventListener('change', renderGuide);
-$('toggleGuideBtn').addEventListener('click', () => {
-  $('guideSelect').value = $('guideSelect').value === 'off' ? 'study' : 'off';
-  renderGuide();
-});
-
 calcOutputSize();
-renderGuide();
-updateIntervalNote();
+$('stageRatioLabel').textContent = `プレビュー (${selectedRatio})`;
+syncIntervalModeUi();
 
 // ===== Manual Frame Filmstrip (Only opened via button) =====
 function revokeFilmThumbs() {
@@ -500,7 +647,6 @@ async function renderFilmstrip() {
     item.appendChild(meta);
     frag.appendChild(item);
 
-    // Load thumbnail asynchronously
     loadFrameBlobSafe(f).then((blob) => {
       if (!blob || !isFilmstripOpen) return;
       const url = URL.createObjectURL(blob);
@@ -621,7 +767,7 @@ async function refreshCameraList(requestPermissionIfHidden = false) {
   if (videoDevices.length === 0) {
     const opt = document.createElement('option');
     opt.value = '';
-    opt.textContent = 'カメラ未検出（「構図確認」または「一覧更新」で許可）';
+    opt.textContent = 'カメラ未検出（「画角確認」または「一覧更新」で許可）';
     sel.appendChild(opt);
     return videoDevices;
   }
@@ -635,7 +781,8 @@ async function refreshCameraList(requestPermissionIfHidden = false) {
 
   if (selectedDeviceId && videoDevices.some((d) => d.deviceId === selectedDeviceId)) {
     sel.value = selectedDeviceId;
-  } else {
+  } else if (!isRecording) {
+    // Only auto-pick first device when idle, never silently switch during recording
     selectedDeviceId = videoDevices[0].deviceId;
     sel.value = selectedDeviceId;
     storeSet('komaclip_camera_id', selectedDeviceId);
@@ -644,30 +791,35 @@ async function refreshCameraList(requestPermissionIfHidden = false) {
 }
 
 $('cameraSelect').addEventListener('change', async () => {
-  if (isRecording) return;
+  if (!canSwitchCamera()) return;
   selectedDeviceId = $('cameraSelect').value;
   storeSet('komaclip_camera_id', selectedDeviceId);
+  if (isRecording && isPaused) {
+    prevLuma = null;
+  }
   $('hint').textContent = `使用カメラを変更しました: ${getSelectedCameraLabel()}`;
   if (previewStream) {
-    stopPreviewStream();
+    stopPreviewStream(false);
     await togglePreviewCamera();
   }
 });
 
 $('refreshCamListBtn').addEventListener('click', async () => {
-  if (isRecording) return;
+  if (!canSwitchCamera()) return;
   try {
     const list = await refreshCameraList(true);
     $('hint').textContent = list.length > 0
       ? `カメラを ${list.length}台 検出しました（現在: ${getSelectedCameraLabel()}）`
       : '利用可能なカメラが見つかりませんでした';
   } catch (e) {
+    setBadge('error', 'エラー');
+    setStageGlow('error');
     $('hint').textContent = `カメラ一覧の取得に失敗: ${e.message}`;
   }
 });
 
 $('switchCamBtn').addEventListener('click', async () => {
-  if (isRecording) return;
+  if (!canSwitchCamera()) return;
   try {
     if (videoDevices.length < 2) await refreshCameraList(true);
     if (videoDevices.length < 2) {
@@ -679,14 +831,19 @@ $('switchCamBtn').addEventListener('click', async () => {
     selectedDeviceId = videoDevices[nextIdx].deviceId;
     $('cameraSelect').value = selectedDeviceId;
     storeSet('komaclip_camera_id', selectedDeviceId);
+    if (isRecording && isPaused) {
+      prevLuma = null;
+    }
 
     if (previewStream) {
-      stopPreviewStream();
+      stopPreviewStream(false);
       await togglePreviewCamera();
     } else {
       $('hint').textContent = `カメラを切り替えました (${nextIdx + 1}/${videoDevices.length}): ${getSelectedCameraLabel()}`;
     }
   } catch (e) {
+    setBadge('error', 'エラー');
+    setStageGlow('error');
     $('hint').textContent = `カメラ切替エラー: ${e.message}`;
   }
 });
@@ -697,29 +854,21 @@ if (navigator.mediaDevices?.addEventListener) {
   });
 }
 
-// ===== Camera Control (Preview & Background-Stable Stream) =====
-function stopPreviewStream() {
+// ===== Camera Control (60fps Framing Preview & Strict Selected-Camera Capture) =====
+function stopPreviewStream(restoreLastShot = true) {
   if (previewStream) {
     previewStream.getTracks().forEach((t) => t.stop());
     previewStream = null;
   }
   $('preview').srcObject = null;
-  $('connectCamBtn').textContent = '構図確認（ON）';
-}
-
-function stopBgStream() {
-  if (bgStream) {
-    bgStream.getTracks().forEach((t) => t.stop());
-    bgStream = null;
-  }
-  if (bgVideo) {
-    bgVideo.srcObject = null;
-    bgVideo.remove();
-    bgVideo = null;
+  $('connectCamBtn').textContent = '画角確認 60fps（ON）';
+  if (restoreLastShot && lastShotUrl) {
+    $('lastShotImg').style.display = 'block';
+    $('placeholder').style.display = 'none';
   }
 }
 
-async function openCameraStream(lowFps = false) {
+async function openCameraStream(idealFps = 30) {
   if (!navigator.mediaDevices?.getUserMedia) {
     throw new Error('このブラウザまたは非HTTPS環境ではカメラAPIを利用できません');
   }
@@ -730,7 +879,7 @@ async function openCameraStream(lowFps = false) {
   const videoConstraints = {
     width: { ideal: idealW },
     height: { ideal: idealH },
-    frameRate: lowFps ? { ideal: 5, max: 10 } : { ideal: 24 }
+    frameRate: { ideal: idealFps }
   };
   if (selectedDeviceId) {
     videoConstraints.deviceId = { exact: selectedDeviceId };
@@ -739,13 +888,16 @@ async function openCameraStream(lowFps = false) {
   try {
     return await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: false });
   } catch (err) {
-    if (selectedDeviceId && (err.name === 'OverconstrainedError' || err.name === 'NotFoundError')) {
-      selectedDeviceId = '';
-      storeRemove('komaclip_camera_id');
+    // If OverconstrainedError happens due to resolution/fps, keep the EXACT selected camera
+    // and never silently switch to a different camera!
+    if (selectedDeviceId && err.name === 'OverconstrainedError') {
       return await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: idealW }, height: { ideal: idealH }, frameRate: { ideal: lowFps ? 5 : 24 } },
+        video: { deviceId: { exact: selectedDeviceId } },
         audio: false
       });
+    }
+    if (selectedDeviceId && (err.name === 'NotFoundError' || err.name === 'NotReadableError')) {
+      throw new Error('選択中のカメラに接続できません（別のカメラへ自動切替せず停止しました）');
     }
     throw err;
   }
@@ -761,55 +913,49 @@ async function waitVideoReady(videoEl, timeoutMs = 6000) {
   }
 }
 
-async function ensureBgStreamReady() {
-  const track = bgStream?.getVideoTracks()[0];
-  if (track && track.readyState === 'live') return bgStream;
-
-  stopBgStream();
-  bgStream = await openCameraStream(true);
-  bgVideo = document.createElement('video');
-  bgVideo.muted = true;
-  bgVideo.playsInline = true;
-  bgVideo.style.cssText = 'position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0.01;pointer-events:none;';
-  document.body.appendChild(bgVideo);
-  bgVideo.srcObject = bgStream;
-  await bgVideo.play().catch(() => {});
-  await waitVideoReady(bgVideo, 6000);
-  return bgStream;
-}
-
 async function togglePreviewCamera() {
-  if (isRecording) return;
+  if (!canSwitchCamera()) return;
   if (previewStream) {
-    stopPreviewStream();
-    setBadge('', '待機中');
-    $('hint').textContent = '構図確認カメラを停止しました';
+    stopPreviewStream(true);
+    if (isRecording && isPaused) {
+      setBadge('paused', '一時停止');
+      setStageGlow('');
+      $('hint').textContent = '画角確認を終了しました（一時停止中）';
+    } else {
+      setBadge('', '待機中');
+      setStageGlow('');
+      $('hint').textContent = '画角確認カメラを停止しました';
+    }
     return;
   }
   try {
-    $('hint').textContent = 'カメラを起動中...';
-    previewStream = await openCameraStream(false);
+    $('hint').textContent = '60fps画角確認カメラを起動中...';
+    previewStream = await openCameraStream(60);
     const preview = $('preview');
     preview.srcObject = previewStream;
     await preview.play();
     await waitVideoReady(preview, 4000);
 
-    const activeId = previewStream.getVideoTracks()[0]?.getSettings()?.deviceId;
-    if (activeId) {
-      selectedDeviceId = activeId;
-      storeSet('komaclip_camera_id', activeId);
+    const track = previewStream.getVideoTracks()[0];
+    const settings = track?.getSettings?.() || {};
+    if (settings.deviceId && !selectedDeviceId) {
+      selectedDeviceId = settings.deviceId;
+      storeSet('komaclip_camera_id', settings.deviceId);
     }
     await refreshCameraList(false);
 
+    const actualFps = settings.frameRate ? `${Math.round(settings.frameRate)}fps` : '60fps';
     $('lastShotImg').style.display = 'none';
     $('placeholder').style.display = 'none';
     $('camSleepBadge').style.display = 'none';
-    $('connectCamBtn').textContent = '構図確認（OFF）';
-    setBadge('', '構図確認中');
-    $('hint').textContent = `構図確認中: ${getSelectedCameraLabel()}`;
+    $('connectCamBtn').textContent = '画角確認 60fps（OFF）';
+    setStageGlow('');
+    setBadge(isPaused ? 'paused' : '', isPaused ? `一時停止・画角確認 (${actualFps})` : `画角確認中 (${actualFps})`);
+    $('hint').textContent = `画角確認中 (${actualFps}): ${getSelectedCameraLabel()}`;
   } catch (e) {
-    stopPreviewStream();
-    setBadge('', 'エラー');
+    stopPreviewStream(true);
+    setBadge('error', 'エラー');
+    setStageGlow('error');
     $('hint').textContent = `カメラ接続失敗: ${e.message}`;
   }
 }
@@ -849,16 +995,19 @@ function evaluateMotion(src) {
   return { score: prevLuma ? sum / pixels : 100, luma };
 }
 
-// Grab frame using ImageCapture API first (works reliably in background tabs)
 async function grabFrameSourceFromStream(stream, fallbackVideo) {
   const track = stream.getVideoTracks()[0];
-  if (track && typeof window.ImageCapture === 'function') {
+  if (!track || track.readyState !== 'live') {
+    throw new Error('カメラストリームが有効ではありません');
+  }
+  if (typeof window.ImageCapture === 'function') {
     try {
       const ic = new window.ImageCapture(track);
       const bmp = await ic.grabFrame();
-      if (bmp && bmp.width > 0) {
+      if (bmp && bmp.width > 0 && bmp.height > 0) {
         return { source: bmp, cleanup: () => bmp.close() };
       }
+      if (bmp) bmp.close();
     } catch {}
   }
   if (fallbackVideo) {
@@ -869,12 +1018,11 @@ async function grabFrameSourceFromStream(stream, fallbackVideo) {
   throw new Error('フレーム取得に失敗しました');
 }
 
-// ===== One-Shot Capture (Background-Resilient) =====
+// ===== One-Shot Capture (Intermittent Camera Only + Silent Beep Keep-Alive) =====
 async function captureOneShotBurst() {
-  if (isCapturing || !isRecording) return;
+  if (isCapturing || !isRecording || isPaused) return;
   isCapturing = true;
 
-  const useBgStable = $('bgStableModeCheck').checked;
   let tempStream = null;
   let tempVideo = null;
   let grabbed = null;
@@ -883,27 +1031,27 @@ async function captureOneShotBurst() {
     $('camSleepBadge').textContent = '撮影中...';
     $('camSleepBadge').style.display = 'block';
 
-    if (useBgStable) {
-      const stream = await ensureBgStreamReady();
-      grabbed = await grabFrameSourceFromStream(stream, bgVideo);
-    } else {
-      tempVideo = document.createElement('video');
-      tempVideo.muted = true;
-      tempVideo.playsInline = true;
-      tempStream = await openCameraStream(false);
-      tempVideo.srcObject = tempStream;
-      await tempVideo.play().catch(() => {});
-      await waitVideoReady(tempVideo, 6000);
-      const warmupMs = Number($('warmupMsSelect')?.value || 600);
-      await workerSleep(warmupMs);
-      if (!isRecording) return;
-      grabbed = await grabFrameSourceFromStream(tempStream, tempVideo);
-    }
+    tempVideo = document.createElement('video');
+    tempVideo.muted = true;
+    tempVideo.playsInline = true;
+    tempStream = await openCameraStream(30);
+    tempVideo.srcObject = tempStream;
+    await tempVideo.play().catch(() => {});
+    await waitVideoReady(tempVideo, 6000);
 
-    if (!isRecording) return;
+    const warmupMs = Number($('warmupMsSelect')?.value || 600);
+    await workerSleep(warmupMs);
+    if (!isRecording || isPaused) return;
+
+    grabbed = await grabFrameSourceFromStream(tempStream, tempVideo);
+    if (!isRecording || isPaused) return;
 
     const { score, luma } = evaluateMotion(grabbed.source);
-    if (!luma) return;
+    if (!luma) throw new Error('映像フレームの読み取りに失敗しました');
+
+    // Clear any prior transient error glow once capture succeeds
+    setBadge('recording', '録画中');
+    setStageGlow('recording');
 
     const autoDrop = $('autoDropStillCheck').checked;
     const threshold = Number($('stillThreshold').value);
@@ -912,14 +1060,19 @@ async function captureOneShotBurst() {
       droppedStillCount++;
       updateStats(true);
       $('hint').textContent = `静止画像を破棄しました（差分 ${score.toFixed(1)} < ${threshold}）`;
+      playStillAlertSound();
       return;
     }
 
-    if (!drawCroppedSource(grabbed.source, capCtx, W, H)) return;
+    if (!drawCroppedSource(grabbed.source, capCtx, W, H)) {
+      throw new Error('キャンバスへの描画に失敗しました');
+    }
     prevLuma = luma;
 
     const blob = await new Promise((r) => capCanvas.toBlob(r, 'image/jpeg', 0.85));
-    if (!blob) return;
+    if (!blob || blob.size === 0) {
+      throw new Error('JPEG画像の生成に失敗しました');
+    }
 
     const frameElapsed = elapsedMs;
     let id = null;
@@ -953,16 +1106,16 @@ async function captureOneShotBurst() {
       fl.classList.add('fire');
     }
   } catch (e) {
+    setBadge('error', '撮影エラー');
+    setStageGlow('error');
     $('hint').textContent = `撮影エラー: ${e.message}`;
   } finally {
     if (grabbed) grabbed.cleanup();
     if (tempStream) tempStream.getTracks().forEach((t) => t.stop());
     if (tempVideo) tempVideo.srcObject = null;
-    if (isRecording) {
+    if (isRecording && !isPaused) {
       const nextSec = Math.round(currentIntervalMs / 1000);
-      $('camSleepBadge').textContent = useBgStable
-        ? `待機中・BG安定（次回 ${nextSec}秒後）`
-        : `カメラ停止中（次回 ${nextSec}秒後）`;
+      $('camSleepBadge').textContent = `カメラ待機中（次回 ${nextSec}秒後）`;
       $('camSleepBadge').style.display = 'block';
     } else {
       $('camSleepBadge').style.display = 'none';
@@ -972,17 +1125,21 @@ async function captureOneShotBurst() {
 }
 
 // ===== Recording Controls =====
-function setCameraUiDisabled(disabled) {
-  $('resSelect').disabled = disabled;
+function setCameraSwitchUiDisabled(disabled) {
   $('connectCamBtn').disabled = disabled;
   $('switchCamBtn').disabled = disabled;
   $('refreshCamListBtn').disabled = disabled;
   $('cameraSelect').disabled = disabled;
 }
 
+function setRecordingLockUi(recording, paused = false) {
+  $('resSelect').disabled = recording;
+  // Allow camera selection & 60fps framing check when idle OR paused
+  setCameraSwitchUiDisabled(recording && !paused);
+}
+
 $('startBtn').addEventListener('click', async () => {
-  stopPreviewStream();
-  stopBgStream();
+  stopPreviewStream(false);
 
   try { await storage.clearAll(); } catch {}
   calcOutputSize();
@@ -1004,16 +1161,17 @@ $('startBtn').addEventListener('click', async () => {
   scheduleNextShot(lastTick);
 
   $('startBtn').disabled = true;
-  setCameraUiDisabled(true);
+  setRecordingLockUi(true, false);
   $('pauseBtn').disabled = false;
   $('stopRecBtn').disabled = false;
   $('exportCard').style.display = 'none';
   $('downloadLinks').innerHTML = '';
   setBadge('recording', '録画中');
+  setStageGlow('recording');
   updateStats(true);
 
-  if ($('bgStableModeCheck').checked) {
-    startBgAudioKeepAlive();
+  if ($('bgBeepKeepAliveCheck').checked) {
+    startBgBeepKeepAlive();
   }
   if ('wakeLock' in navigator) {
     try { wakeLock = await navigator.wakeLock.request('screen'); } catch {}
@@ -1027,10 +1185,21 @@ $('pauseBtn').addEventListener('click', () => {
   if (!isRecording) return;
   isPaused = !isPaused;
   $('pauseBtn').textContent = isPaused ? '再開' : '一時停止';
-  setBadge(isPaused ? 'paused' : 'recording', isPaused ? '一時停止' : '録画中');
-  if (!isPaused) {
+
+  if (isPaused) {
+    setRecordingLockUi(true, true);
+    setBadge('paused', '一時停止');
+    setStageGlow('');
+    $('camSleepBadge').style.display = 'none';
+    $('hint').textContent = '一時停止中 — カメラの変更や「画角確認 60fps」が可能です';
+  } else {
+    stopPreviewStream(true);
+    setRecordingLockUi(true, false);
+    setBadge('recording', '録画中');
+    setStageGlow('recording');
     lastTick = Date.now();
     scheduleNextShot(lastTick);
+    $('hint').textContent = `録画を再開しました（カメラ: ${getSelectedCameraLabel()}）`;
   }
 });
 
@@ -1038,19 +1207,20 @@ $('stopRecBtn').addEventListener('click', () => {
   isRecording = false;
   isPaused = false;
   stopWorkerTimer();
-  stopBgStream();
-  stopBgAudioKeepAlive();
+  stopPreviewStream(true);
+  stopBgBeepKeepAlive();
   $('nextShotBar').style.width = '0%';
   $('shotBarRemain').textContent = '--';
   $('camSleepBadge').style.display = 'none';
   if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
 
   $('startBtn').disabled = false;
-  setCameraUiDisabled(false);
+  setRecordingLockUi(false, false);
   $('pauseBtn').disabled = true;
   $('stopRecBtn').disabled = true;
   $('pauseBtn').textContent = '一時停止';
   setBadge('done', '撮影完了');
+  setStageGlow('');
   updateIntervalNote();
   updateStats(true);
 
@@ -1130,17 +1300,21 @@ $('exportWebmBtn').addEventListener('click', async () => {
     const outBlob = new Blob(chunks, { type: mime || 'video/webm' });
     if (outBlob.size === 0) throw new Error('WebMデータが0バイトになりました');
 
+    const filename = buildExportFilename();
     const a = Object.assign(document.createElement('a'), {
       className: 'dl-link',
       href: URL.createObjectURL(outBlob),
-      download: `komaclip_${Date.now()}.webm`,
-      textContent: `WebMをダウンロード (${(outBlob.size / 1024 / 1024).toFixed(2)} MB / ${activeFrames.length}コマ)`
+      download: filename,
+      textContent: `${filename} をダウンロード (${(outBlob.size / 1024 / 1024).toFixed(2)} MB / ${activeFrames.length}コマ)`
     });
     $('downloadLinks').prepend(a);
     a.click();
     setBadge('done', 'WebM保存完了');
-    $('hint').textContent = 'WebMファイルを書き出しました。';
+    setStageGlow('');
+    $('hint').textContent = `WebMファイル（${filename}）を書き出しました。`;
   } catch (e) {
+    setBadge('error', '書き出しエラー');
+    setStageGlow('error');
     $('hint').textContent = `WebM書き出しエラー: ${e.message}`;
   } finally {
     comp.remove();
@@ -1149,7 +1323,62 @@ $('exportWebmBtn').addEventListener('click', async () => {
   }
 });
 
-// ===== DB Clear & Startup =====
+// ===== DB Restore, Clear & Startup =====
+function updateRestoreButtonLabels(savedCount = 0) {
+  $('heroRestoreBtn').textContent = savedCount > 0 ? `復元する (${savedCount}枚)` : '復元する';
+  $('settingsRestoreDbBtn').textContent = savedCount > 0 ? `保存データを復元する (${savedCount}枚)` : '保存データを復元する';
+}
+
+async function restoreFromDb(closeSettingsAfter = false) {
+  if (isRecording) {
+    $('hint').textContent = '録画中は復元できません。先に撮影を終了してください。';
+    return;
+  }
+  try {
+    const restored = await restoreSummarySafe();
+    if (!restored.frames || restored.frames.length === 0) {
+      updateRestoreButtonLabels(0);
+      $('hint').textContent = '復元できる保存データはありません';
+      if (closeSettingsAfter) setSettingsOpen(false);
+      return;
+    }
+
+    stopPreviewStream(false);
+    frames = restored.frames;
+    selectedFrameKeys.clear();
+    if (isFilmstripOpen) renderFilmstrip();
+
+    if (restored.meta) {
+      if (restored.meta.selectedRatio) setRatio(restored.meta.selectedRatio);
+      W = restored.meta.W || W;
+      H = restored.meta.H || H;
+      elapsedMs = restored.meta.elapsedMs || 0;
+    }
+    if (restored.lastBlob) {
+      if (lastShotUrl) URL.revokeObjectURL(lastShotUrl);
+      lastShotUrl = URL.createObjectURL(restored.lastBlob);
+      $('lastShotImg').src = lastShotUrl;
+      $('lastShotImg').style.display = 'block';
+      $('placeholder').style.display = 'none';
+    }
+    updateStats(true);
+    updateRestoreButtonLabels(frames.length);
+    $('exportCard').style.display = 'grid';
+    $('dbStatus').textContent = `復元済 (${frames.length}枚)`;
+    setBadge('done', '復元完了');
+    setStageGlow('');
+    $('hint').textContent = `保存データ（${frames.length}枚）を復元しました。WebM書き出しが可能です。`;
+    if (closeSettingsAfter) setSettingsOpen(false);
+  } catch (e) {
+    setBadge('error', '復元エラー');
+    setStageGlow('error');
+    $('hint').textContent = `データ復元に失敗しました: ${e.message}`;
+  }
+}
+
+$('heroRestoreBtn').addEventListener('click', () => restoreFromDb(false));
+$('settingsRestoreDbBtn').addEventListener('click', () => restoreFromDb(true));
+
 $('settingsClearDbBtn').addEventListener('click', async () => {
   const ok = await askConfirm('データ消去', '保存されている撮影データをすべて消去しますか？', '消去する');
   if (!ok) return;
@@ -1166,6 +1395,9 @@ $('settingsClearDbBtn').addEventListener('click', async () => {
   $('exportCard').style.display = 'none';
   $('downloadLinks').innerHTML = '';
   updateStats(true);
+  updateRestoreButtonLabels(0);
+  setBadge('', '待機中');
+  setStageGlow('');
   $('dbStatus').textContent = '消去済み';
   $('hint').textContent = '保存データをすべて消去しました';
   setSettingsOpen(false);
@@ -1174,34 +1406,17 @@ $('settingsClearDbBtn').addEventListener('click', async () => {
 (async () => {
   try { await refreshCameraList(false); } catch {}
   try {
+    const savedAlert = await storage.getAlertSound();
+    if (savedAlert?.blob) {
+      setStillAlertMediaBlob(savedAlert.blob, savedAlert.name);
+    }
+  } catch {}
+  try {
     const restored = await restoreSummarySafe();
-    if (restored.frames.length > 0) {
-      const ok = await askConfirm(
-        '未出力データの復元',
-        `前回の未出力データ（${restored.frames.length}枚）が見つかりました。復元しますか？`,
-        '復元する'
-      );
-      if (ok) {
-        frames = restored.frames;
-        if (restored.meta) {
-          if (restored.meta.selectedRatio) setRatio(restored.meta.selectedRatio);
-          W = restored.meta.W || W;
-          H = restored.meta.H || H;
-          elapsedMs = restored.meta.elapsedMs || 0;
-        }
-        if (restored.lastBlob) {
-          lastShotUrl = URL.createObjectURL(restored.lastBlob);
-          $('lastShotImg').src = lastShotUrl;
-          $('lastShotImg').style.display = 'block';
-          $('placeholder').style.display = 'none';
-        }
-        updateStats(true);
-        $('exportCard').style.display = 'grid';
-        $('dbStatus').textContent = `復元済 (${frames.length}枚)`;
-        setBadge('done', '復元完了');
-      } else {
-        await storage.clearAll();
-      }
+    const count = restored.frames?.length || 0;
+    updateRestoreButtonLabels(count);
+    if (count > 0) {
+      $('hint').textContent = `未出力データ（${count}枚）があります。「復元する」ボタンからいつでも復元できます。`;
     }
   } catch (e) {
     console.warn('IndexedDB初期化スキップ:', e);
@@ -1210,9 +1425,9 @@ $('settingsClearDbBtn').addEventListener('click', async () => {
 
 window.addEventListener('beforeunload', () => {
   stopWorkerTimer();
-  stopPreviewStream();
-  stopBgStream();
-  stopBgAudioKeepAlive();
+  stopPreviewStream(false);
+  stopBgBeepKeepAlive();
   revokeFilmThumbs();
+  if (stillAlertUrl) URL.revokeObjectURL(stillAlertUrl);
   if (wakeLock) wakeLock.release().catch(() => {});
 });

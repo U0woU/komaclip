@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>KomaClip — 省電力タイムラプス撮影</title>
+  <link rel="stylesheet" href="./style.css?v=1.0.3">
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="top-left">
+      <div class="brand">
+        <span class="brand-mark">K</span>
+        <span>KomaClip</span>
+      </div>
+    </div>
+    <div class="top-actions">
+      <div class="badge" id="badge"><span class="led"></span><span id="badgeText">待機中</span></div>
+      <button type="button" class="pill-btn" id="powerSaveBtn" title="画面を暗くして省電力化">省電力</button>
+      <button type="button" class="pill-btn" id="themeBtn">ダーク</button>
+      <button type="button" class="pill-btn" id="settingsBtn">設定</button>
+    </div>
+  </header>
+
+  <main class="record-grid">
+    <!-- Preview Stage -->
+    <section class="card">
+      <div class="row-between">
+        <span class="card-title" id="stageRatioLabel">プレビュー (9:16)</span>
+      </div>
+
+      <div class="stage-wrap" id="stageWrap">
+        <video id="preview" autoplay muted playsinline></video>
+        <img id="lastShotImg" alt="最新撮影コマ">
+
+        <div class="stage-placeholder" id="placeholder">
+          <h2>タイムラプス撮影</h2>
+          <p>静止コマを自動除外してWebMで書き出します。バックグラウンドでも安定して撮影できます。</p>
+          <div class="btns" style="justify-content:center; margin-top:4px;">
+            <button type="button" class="btn btn-primary" id="heroCamBtn">画角確認 (60fps)</button>
+            <button type="button" class="btn" id="heroRestoreBtn">復元する</button>
+          </div>
+        </div>
+
+        <div class="cam-sleep-badge" id="camSleepBadge" style="display:none;">待機中</div>
+        <div class="flash" id="flash"></div>
+      </div>
+
+      <!-- Underline Progress Bar -->
+      <div class="shot-progress-wrap underline-loader-bar">
+        <div class="shot-progress-meta">
+          <span class="underline-hover-label" id="shotBarLabel">次の撮影まで</span>
+          <span class="shot-bar-remain" id="shotBarRemain">--</span>
+        </div>
+        <div class="next-shot-track">
+          <div class="next-shot-bar" id="nextShotBar"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Status & Still Auto-Drop -->
+    <aside class="card">
+      <div class="card-title">ステータス</div>
+      <div class="stats-grid">
+        <div class="stat-box">
+          <div class="stat-label">採用コマ</div>
+          <div class="stat-val"><span id="frameCount">0</span><span class="stat-unit">枚</span></div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">経過時間</div>
+          <div class="stat-val" id="elapsed">00:00</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">WebM長さ</div>
+          <div class="stat-val"><span id="estDuration">0.0</span><span class="stat-unit">秒</span></div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">静止破棄</div>
+          <div class="stat-val"><span id="droppedCount">0</span><span class="stat-unit">枚</span></div>
+        </div>
+      </div>
+
+      <div class="still-box">
+        <div class="row-between">
+          <label class="check-row">
+            <input type="checkbox" id="autoDropStillCheck" checked>
+            <span>静止・離席を自動破棄</span>
+          </label>
+          <span id="stillThVal" class="muted-text">感度 3.5</span>
+        </div>
+        <div class="styled-range-wrap" id="stillRangeWrap" style="--val: 3.5; --min: 1; --max: 15">
+          <input type="range" id="stillThreshold" min="1" max="15" step="0.5" value="3.5" list="stillTicks" aria-label="静止・離席を自動破棄の感度">
+          <datalist id="stillTicks">
+            <option value="1" style="--idx: 1"></option>
+            <option value="2" style="--idx: 2"></option>
+            <option value="3" style="--idx: 3"></option>
+            <option value="4" style="--idx: 4"></option>
+            <option value="5" style="--idx: 5"></option>
+            <option value="6" style="--idx: 6"></option>
+            <option value="7" style="--idx: 7"></option>
+            <option value="8" style="--idx: 8"></option>
+            <option value="9" style="--idx: 9"></option>
+            <option value="10" style="--idx: 10"></option>
+            <option value="11" style="--idx: 11"></option>
+            <option value="12" style="--idx: 12"></option>
+            <option value="13" style="--idx: 13"></option>
+            <option value="14" style="--idx: 14"></option>
+            <option value="15" style="--idx: 15"></option>
+          </datalist>
+        </div>
+        <div class="small-note">前回コマとの輝度差分が閾値未満なら保存せず破棄します。</div>
+      </div>
+
+      <div class="small-note" id="nextIntervalInfo">次回撮影間隔: ランダム（10〜40秒）</div>
+    </aside>
+  </main>
+
+  <!-- Manual Frame Strip (Opens ONLY when button is clicked) -->
+  <section class="card filmstrip-card" id="filmstripCard">
+    <div class="filmstrip-toolbar">
+      <div class="row-between" style="gap:10px;">
+        <span class="card-title">撮影コマ整理</span>
+        <span class="muted-text" id="filmstripSelectionInfo">0枚選択中</span>
+      </div>
+      <div class="btns">
+        <button type="button" class="btn" id="filmToggleExcludeBtn" disabled>一時削除 / 復元</button>
+        <button type="button" class="btn" id="filmDeleteBtn" disabled>完全削除</button>
+        <button type="button" class="btn btn-outline" id="filmClearSelBtn" disabled>選択解除</button>
+        <button type="button" class="btn btn-outline" id="closeFilmstripBtn">閉じる</button>
+      </div>
+    </div>
+    <div class="filmstrip-bar" id="filmstripBar"></div>
+  </section>
+
+  <!-- Camera & Capture Settings -->
+  <section class="card">
+    <div class="camera-bar">
+      <div class="field" style="flex:1; min-width:200px;">
+        <label for="cameraSelect">使用カメラ（デバイスID・一時停止中も変更可）</label>
+        <select id="cameraSelect">
+          <option value="">自動（既定カメラ）</option>
+        </select>
+      </div>
+      <div class="btns">
+        <button type="button" class="btn" id="refreshCamListBtn">一覧更新</button>
+        <button type="button" class="btn" id="switchCamBtn">次のカメラへ</button>
+      </div>
+    </div>
+
+    <div class="settings-row">
+      <div class="field">
+        <label>比率</label>
+        <div class="ratio-group" id="ratioGroup">
+          <button type="button" class="ratio-btn active" data-ratio="9:16">9:16</button>
+          <button type="button" class="ratio-btn" data-ratio="16:9">16:9</button>
+          <button type="button" class="ratio-btn" data-ratio="4:3">4:3</button>
+          <button type="button" class="ratio-btn" data-ratio="1:1">1:1</button>
+        </div>
+      </div>
+      <div class="field">
+        <label for="intervalModeSelect">撮影間隔</label>
+        <div class="interval-controls">
+          <select id="intervalModeSelect" aria-label="撮影間隔モード">
+            <option value="random" selected>ランダム</option>
+            <option value="fixed">一定（固定）</option>
+          </select>
+          <div class="interval-inputs" id="intervalRandomInputs">
+            <input type="number" id="intervalMinSec" min="1" max="3600" step="1" value="10" aria-label="最小間隔（秒）">
+            <span class="interval-sep">〜</span>
+            <input type="number" id="intervalMaxSec" min="1" max="3600" step="1" value="40" aria-label="最大間隔（秒）">
+            <span class="interval-unit">秒</span>
+          </div>
+          <div class="interval-inputs" id="intervalFixedInputs" style="display:none;">
+            <input type="number" id="intervalFixedSec" min="1" max="3600" step="1" value="10" aria-label="固定間隔（秒）">
+            <span class="interval-unit">秒</span>
+          </div>
+        </div>
+      </div>
+      <div class="field">
+        <label for="resSelect">解像度</label>
+        <select id="resSelect">
+          <option value="854" selected>480p（省電力）</option>
+          <option value="1280">720p（標準）</option>
+          <option value="1920">1080p（高画質）</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="fpsSelect">WebM FPS</label>
+        <select id="fpsSelect">
+          <option value="10">10 fps</option>
+          <option value="15" selected>15 fps</option>
+          <option value="24">24 fps</option>
+          <option value="30">30 fps</option>
+        </select>
+      </div>
+    </div>
+  </section>
+
+  <!-- Action Dock -->
+  <section class="card action-dock">
+    <div class="btns">
+      <button type="button" class="btn" id="connectCamBtn">画角確認 60fps（ON）</button>
+      <button type="button" class="btn" id="manageFramesBtn" disabled>コマ整理 (0枚)</button>
+      <button type="button" class="btn" id="pauseBtn" disabled>一時停止</button>
+      <button type="button" class="btn" id="stopRecBtn" disabled>撮影終了</button>
+    </div>
+    <div class="btns">
+      <button type="button" class="btn btn-outline" id="exportWebmBtn" disabled>WebM書き出し (0枚)</button>
+      <button type="button" class="btn btn-primary" id="startBtn">間欠録画スタート</button>
+    </div>
+  </section>
+
+  <!-- Export Box -->
+  <section class="card" id="exportCard" style="display:none;">
+    <div class="row-between">
+      <span class="card-title">WebM書き出し</span>
+      <span class="muted-text" id="dbStatus">待機中</span>
+    </div>
+    <div class="progress-wrap" id="progressWrap">
+      <div class="progress-text">
+        <span id="progressLabel">WebM生成中...</span>
+        <span id="progressPct">0%</span>
+      </div>
+      <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+    </div>
+    <div class="download-links" id="downloadLinks"></div>
+  </section>
+
+  <div class="footer-hint" id="hint">準備完了 — 「画角確認 60fps」または「一覧更新」でカメラを選択してください</div>
+</div>
+
+<!-- Settings Modal -->
+<div class="modal-backdrop" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+  <div class="modal-box">
+    <div class="modal-head">
+      <h3 id="settingsModalTitle">設定</h3>
+      <button type="button" class="mini-btn" id="closeSettingsBtn">閉じる</button>
+    </div>
+
+    <div class="version-row">
+      <span>バージョン</span>
+      <span class="version-tag" id="appVersion">ver.1.0.3</span>
+    </div>
+
+    <div class="field">
+      <label class="check-row">
+        <input type="checkbox" id="bgBeepKeepAliveCheck" checked>
+        <span>バックグラウンド対策（無音ビープ音キープアライブ）</span>
+      </label>
+      <div class="small-note">別アプリや別ブラウザを開いていても撮影が止まらないよう、聞こえない極小音量の無音ビープ音のみを流してタブを維持します（低FPSカメラ保持は行いません）。</div>
+    </div>
+
+    <div class="field">
+      <label for="warmupMsSelect">間欠起動時の露出安定待ち時間</label>
+      <select id="warmupMsSelect">
+        <option value="350">350ms（最短・省電力）</option>
+        <option value="600" selected>600ms（標準・白飛び防止）</option>
+        <option value="1000">1000ms（露出安定重視）</option>
+      </select>
+    </div>
+
+    <div class="field exp-section">
+      <label class="check-row">
+        <input type="checkbox" id="expFeaturesCheck">
+        <span>実験機能をONにする</span>
+      </label>
+      <div class="exp-panel" id="expFeaturesPanel" style="display:none;">
+        <label class="check-row">
+          <input type="checkbox" id="stillAlertSoundCheck">
+          <span>手が止まった（静止・離席を自動破棄）ときに音を鳴らす</span>
+        </label>
+        <input type="file" id="stillAlertFileInput" accept=".mp4,video/mp4,audio/*,.m4a,.mp3,.wav,.ogg" hidden>
+        <div class="btns">
+          <button type="button" class="btn" id="stillAlertPickBtn">音声/MP4ファイルを選択</button>
+          <button type="button" class="btn btn-outline" id="stillAlertTestBtn" disabled>テスト再生</button>
+          <button type="button" class="btn btn-outline" id="stillAlertClearBtn" disabled>クリア</button>
+        </div>
+        <div class="small-note" id="stillAlertFileName">選択ファイル: 未選択（MP4 / MP3 / WAV 等）</div>
+      </div>
+    </div>
+
+    <div class="field">
+      <label>ストレージ管理（IndexedDB）</label>
+      <div class="storage-btns">
+        <button type="button" class="btn" id="settingsRestoreDbBtn">保存データを復元する</button>
+        <button type="button" class="btn" id="settingsClearDbBtn">保存データをすべて消去</button>
+      </div>
+      <div class="small-note">採用コマは1枚ずつ IndexedDB に保存され、メモリ消費を抑えています。</div>
+    </div>
+
+    <ul class="spec-list">
+      <li>バックグラウンド対策：Web Workerタイマー＋無音ビープ音キープアライブ（低FPSカメラ保持なし・選択カメラ固定）。</li>
+      <li>一時停止中のカメラ切替＆60fps画角確認に対応しています。</li>
+      <li>書き出しファイル名：<code>kc-YYMMDD.webm</code> 形式で保存されます。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- In-Page Confirm Modal -->
+<div class="modal-backdrop" id="confirmModal" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+  <div class="modal-box">
+    <div class="modal-head">
+      <h3 id="confirmTitle">確認</h3>
+    </div>
+    <p class="muted-text" id="confirmMessage"></p>
+    <div class="btns" style="justify-content:flex-end;">
+      <button type="button" class="btn" id="confirmCancelBtn">キャンセル</button>
+      <button type="button" class="btn btn-primary" id="confirmOkBtn">実行</button>
+    </div>
+  </div>
+</div>
+
+<!-- Power-Save Overlay -->
+<div id="powerSaveOverlay">
+  <div class="ps-dot"></div>
+  <div>省電力モード稼働中（撮影継続中）</div>
+  <div class="ps-stats" id="psStats">0枚 ・ 00:00</div>
+  <div class="ps-hint" id="psExitBtn">タップまたはダブルクリックで復帰</div>
+</div>
+
+<!-- Hidden Media Element for Experimental Still-Drop Alert Sound (supports MP4 / audio) -->
+<video id="stillAlertMedia" playsinline style="display:none;"></video>
+
+<script type="module" src="./app.js?v=1.0.3"></script>
+</body>
+</html>
