@@ -38,137 +38,135 @@ export class KomaStorage {
   }
 
   _enqueue(task) {
-    this._queue = this._queue.then(task, task);
-    return this._queue;
+    const next = this._queue.then(task, task);
+    this._queue = next.catch(() => {});
+    return next;
   }
 
-  saveMeta(data) {
-    return this._enqueue(async () => {
-      const db = await this.init();
-      return new Promise((resolve, reject) => {
-        const tx = db.transaction('meta', 'readwrite');
-        tx.objectStore('meta').put({ key: 'current', ...data, updatedAt: Date.now() });
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-        tx.onabort = () => reject(tx.error || new Error('メタデータ保存が中断されました'));
-      });
-    });
-  }
-
-  saveAlertSound({ blob, name, type }) {
-    return this._enqueue(async () => {
-      const db = await this.init();
-      return new Promise((resolve, reject) => {
-        const tx = db.transaction('meta', 'readwrite');
-        tx.objectStore('meta').put({
-          key: 'stillAlertSound',
-          blob,
-          name: name || 'alert.mp4',
-          type: type || blob?.type || 'video/mp4',
-          updatedAt: Date.now()
-        });
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-        tx.onabort = () => reject(tx.error || new Error('アラート音保存が中断されました'));
-      });
-    });
-  }
-
-  async getAlertSound() {
+  async _read(storeName, fn) {
     const db = await this.init();
     return new Promise((resolve, reject) => {
-      const tx = db.transaction('meta', 'readonly');
-      const req = tx.objectStore('meta').get('stillAlertSound');
-      req.onsuccess = () => resolve(req.result || null);
+      const tx = db.transaction(storeName, 'readonly');
+      const req = fn(tx.objectStore(storeName));
+      req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });
   }
 
-  deleteAlertSound() {
+  _write(stores, fn, abortMsg = 'データ保存が中断されました') {
     return this._enqueue(async () => {
       const db = await this.init();
       return new Promise((resolve, reject) => {
-        const tx = db.transaction('meta', 'readwrite');
-        tx.objectStore('meta').delete('stillAlertSound');
-        tx.oncomplete = () => resolve();
+        const tx = db.transaction(stores, 'readwrite');
+        let result;
+        const setResult = (v) => { result = v; };
+        fn(tx, setResult);
+        tx.oncomplete = () => resolve(result);
         tx.onerror = () => reject(tx.error);
-        tx.onabort = () => reject(tx.error || new Error('アラート音削除が中断されました'));
+        tx.onabort = () => reject(tx.error || new Error(abortMsg));
       });
     });
   }
 
+  saveMeta(data) {
+    return this._write(
+      'meta',
+      (tx) => tx.objectStore('meta').put({ key: 'current', ...data, updatedAt: Date.now() }),
+      'メタデータ保存が中断されました'
+    );
+  }
+
+  saveAlertSound({ blob, name, type }) {
+    return this._write(
+      'meta',
+      (tx) => tx.objectStore('meta').put({
+        key: 'stillAlertSound',
+        blob,
+        name: name || 'alert.mp4',
+        type: type || blob?.type || 'video/mp4',
+        updatedAt: Date.now()
+      }),
+      'アラート音保存が中断されました'
+    );
+  }
+
+  async getAlertSound() {
+    return (await this._read('meta', (s) => s.get('stillAlertSound'))) || null;
+  }
+
+  deleteAlertSound() {
+    return this._write(
+      'meta',
+      (tx) => tx.objectStore('meta').delete('stillAlertSound'),
+      'アラート音削除が中断されました'
+    );
+  }
+
   addFrame({ blob, elapsedMs = 0 }) {
-    return this._enqueue(async () => {
-      const db = await this.init();
-      return new Promise((resolve, reject) => {
-        const tx = db.transaction('frames', 'readwrite');
-        let addedId = null;
+    return this._write(
+      'frames',
+      (tx, setResult) => {
         const req = tx.objectStore('frames').add({
           blob,
           elapsedMs,
           excluded: false,
           createdAt: Date.now()
         });
-        req.onsuccess = () => { addedId = req.result; };
-        tx.oncomplete = () => resolve(addedId);
-        tx.onerror = () => reject(tx.error);
-        tx.onabort = () => reject(tx.error || new Error('フレーム保存が中断されました'));
-      });
-    });
+        req.onsuccess = () => setResult(req.result);
+      },
+      'フレーム保存が中断されました'
+    );
   }
 
   async getFrameBlob(id) {
-    const db = await this.init();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction('frames', 'readonly');
-      const req = tx.objectStore('frames').get(id);
-      req.onsuccess = () => resolve(req.result?.blob || null);
-      req.onerror = () => reject(req.error);
-    });
+    const rec = await this._read('frames', (s) => s.get(id));
+    return rec?.blob || null;
   }
 
   deleteFrame(id) {
-    return this._enqueue(async () => {
-      const db = await this.init();
-      return new Promise((resolve, reject) => {
-        const tx = db.transaction('frames', 'readwrite');
-        tx.objectStore('frames').delete(id);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-        tx.onabort = () => reject(tx.error || new Error('フレーム削除が中断されました'));
-      });
-    });
+    return this.deleteFrames([id]);
+  }
+
+  deleteFrames(ids) {
+    if (!ids || ids.length === 0) return Promise.resolve();
+    return this._write(
+      'frames',
+      (tx) => {
+        const store = tx.objectStore('frames');
+        for (const id of ids) store.delete(id);
+      },
+      'フレーム削除が中断されました'
+    );
   }
 
   setFrameExcluded(id, excluded) {
-    return this._enqueue(async () => {
-      const db = await this.init();
-      return new Promise((resolve, reject) => {
-        const tx = db.transaction('frames', 'readwrite');
+    return this.batchSetFrameExcluded([{ id, excluded }]);
+  }
+
+  batchSetFrameExcluded(updates) {
+    if (!updates || updates.length === 0) return Promise.resolve();
+    return this._write(
+      'frames',
+      (tx) => {
         const store = tx.objectStore('frames');
-        const req = store.get(id);
-        req.onsuccess = () => {
-          const rec = req.result;
-          if (rec) {
-            rec.excluded = !!excluded;
-            store.put(rec);
-          }
-        };
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-        tx.onabort = () => reject(tx.error || new Error('フレーム更新が中断されました'));
-      });
-    });
+        for (const { id, excluded } of updates) {
+          const req = store.get(id);
+          req.onsuccess = () => {
+            const rec = req.result;
+            if (rec) {
+              rec.excluded = !!excluded;
+              store.put(rec);
+            }
+          };
+        }
+      },
+      'フレーム更新が中断されました'
+    );
   }
 
   async restoreSummary() {
     const db = await this.init();
-    const meta = await new Promise((resolve, reject) => {
-      const tx = db.transaction('meta', 'readonly');
-      const req = tx.objectStore('meta').get('current');
-      req.onsuccess = () => resolve(req.result || null);
-      req.onerror = () => reject(req.error);
-    });
+    const meta = (await this._read('meta', (s) => s.get('current'))) || null;
     const frames = [];
     let lastBlob = null;
     await new Promise((resolve, reject) => {
@@ -196,17 +194,14 @@ export class KomaStorage {
   }
 
   clearAll() {
-    return this._enqueue(async () => {
-      const db = await this.init();
-      return new Promise((resolve, reject) => {
-        const tx = db.transaction(['meta', 'frames'], 'readwrite');
+    return this._write(
+      ['meta', 'frames'],
+      (tx) => {
         // Keep 'stillAlertSound' intact when clearing captured session frames
         tx.objectStore('meta').delete('current');
         tx.objectStore('frames').clear();
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-        tx.onabort = () => reject(tx.error || new Error('データ消去が中断されました'));
-      });
-    });
+      },
+      'データ消去が中断されました'
+    );
   }
 }

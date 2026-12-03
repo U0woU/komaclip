@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>KomaClip — 省電力タイムラプス撮影</title>
-  <link rel="stylesheet" href="./style.css?v=1.0.4">
+  <link rel="stylesheet" href="./style.css?v=1.0.5">
 </head>
 <body>
 <div class="app">
@@ -240,15 +240,18 @@
 
     <div class="version-row">
       <span>バージョン</span>
-      <span class="version-tag" id="appVersion">ver.1.0.4</span>
+      <span class="version-tag" id="appVersion">ver.1.0.5</span>
     </div>
 
     <div class="field">
-      <label class="check-row">
-        <input type="checkbox" id="bgBeepKeepAliveCheck" checked>
-        <span>バックグラウンド対策（無音ビープ音キープアライブ）</span>
-      </label>
-      <div class="small-note">別アプリや別ブラウザを開いていても撮影が止まらないよう、聞こえない極小音量の無音ビープ音のみを流してタブを維持します（低FPSカメラ保持は行いません）。</div>
+      <div class="row-between">
+        <label class="check-row">
+          <input type="checkbox" id="bgBeepKeepAliveCheck" checked>
+          <span>バックグラウンド対策（無音ビープ音キープアライブ）</span>
+        </label>
+        <span class="keepalive-status" id="bgKeepAliveStatus">待機中</span>
+      </div>
+      <div class="small-note">別アプリや別タブを開いていても撮影が止まらないよう、人に聞こえない20Hz極小音のループ再生・AudioContext・Web Lockでタブの休止を防ぎます（低FPSカメラ保持は行いません）。</div>
     </div>
 
     <div class="field">
@@ -290,7 +293,7 @@
     </div>
 
     <ul class="spec-list">
-      <li>バックグラウンド対策：Web Workerタイマー＋無音ビープ音キープアライブ（低FPSカメラ保持なし・選択カメラ固定）。</li>
+      <li>バックグラウンド対策：Web Workerタイマー＋無音20Hzループ音声＋AudioContext＋Web Lock（低FPSカメラ保持なし・選択カメラ固定）。</li>
       <li>一時停止中のカメラ切替＆60fps画角確認に対応しています。</li>
       <li>書き出しファイル名：<code>kc-YYMMDD.webm</code> 形式で保存されます。</li>
     </ul>
@@ -319,9 +322,10 @@
   <div class="ps-hint" id="psExitBtn">タップまたはダブルクリックで復帰</div>
 </div>
 
-<!-- Hidden Media Element for Experimental Still-Drop Alert Sound (supports MP4 / audio) -->
+<!-- Hidden Media Elements -->
+<audio id="bgKeepAliveAudio" loop playsinline preload="auto" style="display:none;"></audio>
 <video id="stillAlertMedia" playsinline style="display:none;"></video>
 
-<script type="module" src="./app.js?v=1.0.4"></script>
+<script type="module" src="./app.js?v=1.0.5"></script>
 </body>
 </html>

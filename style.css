@@ -676,6 +676,27 @@ input[type="range"] { width: 100%; height: 24px; accent-color: var(--text); curs
 .small-note { font-size: 12px; color: var(--muted); line-height: 1.5; }
 
 /* Settings Modal: Experimental & Storage */
+.keepalive-status {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.keepalive-status.active {
+  border-color: var(--glow-rec-border);
+  color: var(--glow-rec-dot);
+  background: var(--glow-rec-soft);
+}
+.keepalive-status.warn {
+  border-color: var(--glow-err-border);
+  color: var(--glow-err-dot);
+  background: var(--glow-err-soft);
+}
+
 .exp-section {
   padding: 10px 12px;
   border-radius: 8px;
