@@ -6,11 +6,11 @@ https://u0wou.github.io/komaclip/
 
 ## ファイル構成（GitHub Pages 用）
 
-GitHub リポジトリ直下に以下のファイル名でそのまま配置してください（ファイル名のハイフン・拡張子が大文字小文字を含め一致している必要があります）。
+GitHub リポジトリ直下に以下のファイル名でそのまま配置してください
 
 * `index.html`
 * `app.js`
-* `koma-storage.js`（アンダースコア `koma_storage.js` ではなくハイフン）
+* `koma-storage.js
 * `style.css`
 * `README.md`
 
